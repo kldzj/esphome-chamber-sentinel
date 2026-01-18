@@ -1,0 +1,112 @@
+# ENS160 VOC/AQI Sensor Variant
+# Uses the ENS160 platform for AQI, TVOC, and eCO2 measurements
+
+substitutions:
+  variant_id: "ens160"
+
+sensor:
+  # ENS160 Air Quality Sensor
+  - platform: ens160_i2c
+    eco2:
+      name: "eCO2"
+      id: ens160_eco2
+    tvoc:
+      name: "TVOC"
+      id: ens160_tvoc
+    aqi:
+      name: "AQI"
+      id: voc_index
+      on_value:
+        then:
+          - lambda: |-
+              if (millis() < 10000) {
+                return;
+              }
+
+              if (x == 0 || isnan(x)) {
+                return;
+              }
+              
+              if (!id(fan_control_enabled).state) {
+                return;
+              }
+              
+              // Skip if manual override is active
+              if (id(fan_manual_override).state) {
+                return;
+              }
+              
+              // Skip if auto control is disabled
+              if (!id(voc_auto_enabled).state) {
+                id(current_fan_speed_pct) = 0;
+                return;
+              }
+              
+              // ENS160 AQI is 1-5, we need to map this to fan speed
+              // 1 = Excellent, 2 = Good, 3 = Moderate, 4 = Poor, 5 = Unhealthy
+              int aqi = (int)x;
+              int min_speed = (int)id(min_fan_speed).state;
+              int max_speed = (int)id(max_fan_speed).state;
+              
+              int fan_speed = 0;
+              
+              if (aqi <= 1) {
+                fan_speed = 0;
+              } else if (aqi >= 5) {
+                fan_speed = max_speed;
+              } else {
+                // Linear interpolation between AQI 2-5
+                int speed_range = max_speed - min_speed;
+                fan_speed = min_speed + ((aqi - 2) * speed_range / 3);
+              }
+              
+              // Clamp to valid range
+              if (fan_speed < 0) fan_speed = 0;
+              if (fan_speed > 100) fan_speed = 100;
+              
+              if (fan_speed != id(current_fan_speed_pct)) {
+                id(current_fan_speed_pct) = fan_speed;
+                ESP_LOGI("fan_control", "AQI Auto: Speed %d%% (AQI: %d)", fan_speed, aqi);
+                
+                auto call = id(chamber_fan).make_call();
+                if (fan_speed > 0) {
+                  call.set_state(true);
+                  call.set_speed(fan_speed);
+                } else {
+                  call.set_state(false);
+                }
+                call.perform();
+              }
+    compensation:
+      temperature: bme280_temperature
+      humidity: bme280_humidity
+    i2c_id: i2c_bus
+    address: 0x53
+    update_interval: 5s
+
+text_sensor:
+  - platform: template
+    name: "Air Quality"
+    id: air_quality_text
+    icon: "mdi:air-purifier"
+    lambda: |-
+      float aqi_raw = id(voc_index).state;
+      
+      if (isnan(aqi_raw) || aqi_raw < 1) {
+        return (std::string)"Unknown";
+      }
+      
+      int aqi = (int)aqi_raw;
+      
+      if (aqi == 1) {
+        return (std::string)"Excellent";
+      } else if (aqi == 2) {
+        return (std::string)"Good";
+      } else if (aqi == 3) {
+        return (std::string)"Moderate";
+      } else if (aqi == 4) {
+        return (std::string)"Poor";
+      } else {
+        return (std::string)"Unhealthy";
+      }
+    update_interval: 5s

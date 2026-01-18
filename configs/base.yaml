@@ -1,0 +1,344 @@
+substitutions:
+  project_name: "chamber-sentinel-test"
+
+  # Device identification
+  device_name: "chambersentinel"
+  friendly_name: "Chamber Sentinel"
+  
+  # Default thresholds
+  default_voc_threshold: "150"
+  default_voc_min_threshold: "100"
+  default_voc_max_threshold: "200"
+  default_min_fan_speed: "75"
+  default_max_fan_speed: "100"
+
+# Core ESPHome configuration
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  comment: "Air Quality Monitor with Fan Control"
+  name_add_mac_suffix: true
+
+  project:
+    name: kldzj.chamber_sentinel
+    version: "2.0.0"
+  
+  on_boot:
+    priority: -100
+    then:
+      - logger.log: "Chamber Sentinel starting..."
+      - if:
+          condition:
+            lambda: 'return id(fan_control_enabled).state;'
+          then:
+            - logger.log: "Fan control enabled"
+          else:
+            - logger.log: "Fan control disabled"
+
+logger:
+  level: DEBUG
+
+# Enable Home Assistant API
+api:
+  reboot_timeout: 0s
+
+# Enable OTA updates
+http_request:
+  timeout: 10s
+
+ota:
+  - platform: http_request
+
+update:
+  - platform: http_request
+    name: Firmware update
+    source: "https://flash.kolo.design/api/manifest/${project_name}/latest?variant=${variant_id}"
+
+# WiFi configuration
+wifi:
+  power_save_mode: none
+  # Enable fallback hotspot
+  ap:
+    ssid: "${friendly_name} Setup"
+    password: "chambersentinel"
+
+
+# Captive portal for WiFi setup
+captive_portal:
+
+# Improv Serial for WiFi provisioning via web flasher
+improv_serial:
+
+# Web server for configuration
+web_server:
+  port: 80
+  version: 2
+  include_internal: true
+
+# I2C Bus
+i2c:
+  sda: ${i2c_sda_pin}
+  scl: ${i2c_scl_pin}
+  scan: true
+  id: i2c_bus
+
+# Global variables
+globals:
+  - id: current_fan_speed_pct
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+# Sensors
+sensor:
+  # WiFi Signal Strength
+  - platform: wifi_signal
+    id: wifi_signal_sensor
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  # Uptime
+  - platform: uptime
+    id: uptime_sensor
+    name: "Uptime"
+    entity_category: diagnostic
+
+  # BME280 Sensors
+  - platform: bme280_i2c
+    temperature:
+      name: "Temperature"
+      id: bme280_temperature
+      oversampling: 16x
+      filters:
+        - sliding_window_moving_average:
+            window_size: 5
+            send_every: 1
+    humidity:
+      name: "Humidity"
+      id: bme280_humidity
+      oversampling: 16x
+      filters:
+        - sliding_window_moving_average:
+            window_size: 5
+            send_every: 1
+    pressure:
+      name: "Pressure"
+      id: bme280_pressure
+      oversampling: 16x
+      filters:
+        - sliding_window_moving_average:
+            window_size: 5
+            send_every: 1
+    address: 0x76
+    i2c_id: i2c_bus
+    update_interval: 5s
+
+  # Current Fan Speed (diagnostic)
+  - platform: template
+    name: "Fan Speed"
+    id: fan_speed_sensor
+    unit_of_measurement: "%"
+    icon: "mdi:fan"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    lambda: |-
+      return id(current_fan_speed_pct);
+    update_interval: 1s
+
+# Text sensors
+text_sensor:
+  # Device info
+  - platform: version
+    name: "ESPHome Version"
+    hide_timestamp: true
+    entity_category: diagnostic
+
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      entity_category: diagnostic
+    ssid:
+      name: "Connected SSID"
+      entity_category: diagnostic
+    mac_address:
+      name: "Sentinel MAC Address"
+      entity_category: diagnostic
+
+# Binary sensors
+binary_sensor:
+  # Fan State (diagnostic)
+  - platform: template
+    name: "Fan State"
+    id: fan_state_binary
+    icon: "mdi:fan"
+    entity_category: diagnostic
+    lambda: |-
+      if (millis() < 10000) return false;
+      return id(chamber_fan).state;
+
+# Switches
+switch:
+  # Fan Control Enable/Disable
+  - platform: template
+    name: "Fan Control Enabled"
+    id: fan_control_enabled
+    icon: "mdi:fan-off"
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+    on_turn_on:
+      - logger.log: "Fan control enabled"
+    on_turn_off:
+      - logger.log: "Fan control disabled"
+      - fan.turn_off: chamber_fan
+
+  # Manual Fan Override
+  - platform: template
+    name: "Fan Manual Override"
+    id: fan_manual_override
+    icon: "mdi:fan"
+    restore_mode: RESTORE_DEFAULT_OFF
+    optimistic: true
+    on_turn_on:
+      - logger.log: "Manual fan override: ON"
+      - fan.turn_on:
+          id: chamber_fan
+          speed: 100
+      - lambda: 'id(current_fan_speed_pct) = 100;'
+    on_turn_off:
+      - logger.log: "Manual fan override: OFF"
+      - fan.turn_off: chamber_fan
+      - lambda: 'id(current_fan_speed_pct) = 0;'
+
+  # VOC Auto-Control Enable/Disable
+  - platform: template
+    name: "VOC Auto Control"
+    id: voc_auto_enabled
+    icon: "mdi:air-filter"
+    restore_mode: RESTORE_DEFAULT_ON
+    optimistic: true
+    on_turn_on:
+      - logger.log: "VOC auto-control enabled"
+    on_turn_off:
+      - logger.log: "VOC auto-control disabled"
+      - if:
+          condition:
+            lambda: 'return !id(fan_manual_override).state;'
+          then:
+            - fan.turn_off: chamber_fan
+            - lambda: 'id(current_fan_speed_pct) = 0;'
+
+# Number inputs for configuration
+number:
+  # VOC Minimum Threshold (fan starts)
+  - platform: template
+    name: "VOC Min Threshold"
+    id: voc_min_threshold
+    icon: "mdi:gauge-low"
+    entity_category: config
+    min_value: 0
+    max_value: 500
+    step: 10
+    mode: box
+    unit_of_measurement: "index"
+    optimistic: true
+    restore_value: true
+    initial_value: ${default_voc_min_threshold}
+    set_action:
+      - logger.log:
+          format: "VOC Min Threshold set to %.0f"
+          args: ['x']
+
+  # VOC Maximum Threshold (full speed)
+  - platform: template
+    name: "VOC Max Threshold"
+    id: voc_max_threshold
+    icon: "mdi:gauge-full"
+    entity_category: config
+    min_value: 0
+    max_value: 500
+    step: 10
+    mode: box
+    unit_of_measurement: "index"
+    optimistic: true
+    restore_value: true
+    initial_value: ${default_voc_max_threshold}
+    set_action:
+      - logger.log:
+          format: "VOC Max Threshold set to %.0f"
+          args: ['x']
+
+  # Minimum Fan Speed Percentage
+  - platform: template
+    name: "Min Fan Speed"
+    id: min_fan_speed
+    icon: "mdi:fan-speed-1"
+    entity_category: config
+    min_value: 0
+    max_value: 100
+    step: 5
+    mode: slider
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: ${default_min_fan_speed}
+    set_action:
+      - logger.log:
+          format: "Min Fan Speed set to %.0f%%"
+          args: ['x']
+
+  # Maximum Fan Speed Percentage
+  - platform: template
+    name: "Max Fan Speed"
+    id: max_fan_speed
+    icon: "mdi:fan-speed-3"
+    entity_category: config
+    min_value: 0
+    max_value: 100
+    step: 5
+    mode: slider
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: ${default_max_fan_speed}
+    set_action:
+      - logger.log:
+          format: "Max Fan Speed set to %.0f%%"
+          args: ['x']
+
+# Fan control
+output:
+  - platform: ledc
+    pin: ${fan_pin}
+    frequency: 25000 Hz
+    id: fan_pwm_output
+    channel: 0
+
+fan:
+  - platform: speed
+    output: fan_pwm_output
+    name: "Chamber Fan"
+    id: chamber_fan
+    restore_mode: ALWAYS_OFF
+    speed_count: 100
+
+# Buttons
+button:
+  # Restart button
+  - platform: restart
+    name: "Restart"
+    entity_category: config
+
+# Periodic tasks
+interval:
+  # Heartbeat log
+  - interval: 60s
+    then:
+      - lambda: |-
+          if (millis() < 10000) return;
+          ESP_LOGI("heartbeat", "Uptime: %.0fs | WiFi: %.0fdBm | Fan: %s (%d%%)",
+            id(uptime_sensor).state,
+            id(wifi_signal_sensor).state,
+            id(chamber_fan).state ? "ON" : "OFF",
+            id(current_fan_speed_pct));

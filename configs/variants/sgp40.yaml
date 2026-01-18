@@ -1,0 +1,118 @@
+# SGP40 VOC Sensor Variant
+# Uses the SGP4x platform for VOC Index measurement
+
+substitutions:
+  variant_id: "sgp40"
+
+sensor:
+  - platform: sgp4x
+    voc:
+      name: "VOC Index"
+      id: voc_index
+      algorithm_tuning:
+        index_offset: 100
+        learning_time_offset_hours: 12
+        learning_time_gain_hours: 12
+        gating_max_duration_minutes: 180
+        std_initial: 50
+        gain_factor: 230
+      on_value:
+        then:
+          - lambda: |-
+              if (millis() < 10000) {
+                return;
+              }
+              
+              if (x == 0 || isnan(x)) {
+                return;
+              }
+              
+              if (!id(fan_control_enabled).state) {
+                return;
+              }
+              
+              // Skip if manual override is active
+              if (id(fan_manual_override).state) {
+                return;
+              }
+              
+              // Skip if auto control is disabled
+              if (!id(voc_auto_enabled).state) {
+                id(current_fan_speed_pct) = 0;
+                return;
+              }
+              
+              int32_t voc = (int32_t)x;
+              int min_threshold = (int)id(voc_min_threshold).state;
+              int max_threshold = (int)id(voc_max_threshold).state;
+              int min_speed = (int)id(min_fan_speed).state;
+              int max_speed = (int)id(max_fan_speed).state;
+              
+              int fan_speed = 0;
+              
+              if (voc < min_threshold) {
+                fan_speed = 0;
+              } else if (voc >= max_threshold) {
+                fan_speed = max_speed;
+              } else {
+                // Linear interpolation
+                int voc_range = max_threshold - min_threshold;
+                int speed_range = max_speed - min_speed;
+                int voc_delta = voc - min_threshold;
+                fan_speed = min_speed + (voc_delta * speed_range / voc_range);
+              }
+              
+              // Clamp to valid range
+              if (fan_speed < 0) fan_speed = 0;
+              if (fan_speed > 100) fan_speed = 100;
+              
+              if (fan_speed != id(current_fan_speed_pct)) {
+                id(current_fan_speed_pct) = fan_speed;
+                ESP_LOGI("fan_control", "VOC Auto: Speed %d%% (VOC: %d)", fan_speed, voc);
+                
+                auto call = id(chamber_fan).make_call();
+                if (fan_speed > 0) {
+                  call.set_state(true);
+                  call.set_speed(fan_speed);
+                } else {
+                  call.set_state(false);
+                }
+                call.perform();
+              }
+    store_baseline: true
+    compensation:
+      temperature_source: bme280_temperature
+      humidity_source: bme280_humidity
+    i2c_id: i2c_bus
+    update_interval: 5s
+
+text_sensor:
+  - platform: template
+    name: "Air Quality"
+    id: air_quality_text
+    icon: "mdi:air-purifier"
+    lambda: |-
+      float voc_raw = id(voc_index).state;
+      
+      if (isnan(voc_raw) || voc_raw <= 0) {
+        return (std::string)"Unknown";
+      }
+      
+      int32_t voc = (int32_t)voc_raw;
+      
+      if (voc <= 100) {
+        return (std::string)"Excellent";
+      } else if (voc <= 150) {
+        return (std::string)"Good";
+      } else if (voc <= 200) {
+        return (std::string)"Moderate";
+      } else if (voc <= 250) {
+        return (std::string)"Fair";
+      } else if (voc <= 300) {
+        return (std::string)"Poor";
+      } else if (voc <= 400) {
+        return (std::string)"Very Poor";
+      } else {
+        return (std::string)"Severe";
+      }
+    update_interval: 5s

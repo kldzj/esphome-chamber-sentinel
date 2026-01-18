@@ -1,0 +1,13 @@
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+substitutions:
+  fan_pin: "GPIO4"
+  i2c_sda_pin: "GPIO8"
+  i2c_scl_pin: "GPIO9"
+  platform_name: "ESP32-C3"
+
+wifi:
+  output_power: 8.5dB

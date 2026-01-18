@@ -1,0 +1,5 @@
+.vscode
+.conda
+.build
+.esphome-publisher.json
+secrets.yaml
