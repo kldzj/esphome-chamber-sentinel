@@ -71,7 +71,6 @@ configs/
    ```yaml
    # chamber-sentinel.yaml
    packages:
-     secrets: !include configs/secrets.yaml
      board: !include configs/boards/esp32-c3-super-mini.yaml  # or esp32-s3
      base: !include configs/base.yaml
      sensor: !include configs/variants/sgp40.yaml  # or ens160.yaml
